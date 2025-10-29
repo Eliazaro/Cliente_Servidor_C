@@ -32,10 +32,19 @@
 
 char *extraiNomeArquivo(const char *caminho) {
     char *last_slash = strrchr(caminho, '/');
+    
+    // Se não houver barra ou o caminho terminar em /
     if (last_slash == NULL || *(last_slash + 1) == '\0') {
-        return "index.html"; // Nome padrão se o caminho terminar em '/'
+        return "index.html"; 
+    }    
+    char *nome_base = last_slash + 1;
+    
+    // Não permite . ou .. como nome de arquivo
+    if (strcmp(nome_base, ".") == 0 || strcmp(nome_base, "..") == 0) {
+        return "index.html";
     }
-    return last_slash + 1;
+    
+    return nome_base;
 }
 
 int main(int argc, char *argv[]) {
@@ -168,7 +177,7 @@ int main(int argc, char *argv[]) {
                 
                 // Verifica por " 200 " (com espaços) em vez de "200 OK"
                 if (strstr(status_resposta, " 200 ") == NULL) {
-                    fprintf(stderr, "ERRO HTTP: Resposta do servidor não é 200 OK. Erro retornado:\n%s\n", status_resposta);
+                    fprintf(stderr, "ERRO HTTP:\n%s\n", status_resposta);
                     fclose(file);
                     remove(nome_arquivo_completo); // Remove o arquivo parcialmente salvo
                     close(client_socket);

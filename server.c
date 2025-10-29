@@ -84,8 +84,26 @@ char *geraLista(const char *dir_path, size_t *length) {
     return html_buffer;
 }
 
+// Retorna o tipo de arquivo
+const char *getTipoArquivo(const char *file_path) {
+    const char *ext = strrchr(file_path, '.');
+    if (!ext) return "application/octet-stream"; // Padrão para arquivos sem extensão
 
-// Processa a requisição de um cliente
+    if (strcmp(ext, ".html") == 0 || strcmp(ext, ".htm") == 0) return "text/html";
+    if (strcmp(ext, ".css") == 0) return "text/css";
+    if (strcmp(ext, ".js") == 0) return "application/javascript";
+    if (strcmp(ext, ".jpg") == 0 || strcmp(ext, ".jpeg") == 0) return "image/jpeg";
+    if (strcmp(ext, ".png") == 0) return "image/png";
+    if (strcmp(ext, ".gif") == 0) return "image/gif";
+    if (strcmp(ext, ".ico") == 0) return "image/x-icon";
+    if (strcmp(ext, ".json") == 0) return "application/json";
+    if (strcmp(ext, ".pdf") == 0) return "application/pdf";
+    if (strcmp(ext, ".txt") == 0) return "text/plain";
+    
+    return "application/octet-stream";
+}
+
+
 void *handle_client(void *socket_desc) {
 
     // Desrreferencia o socket
@@ -96,67 +114,100 @@ void *handle_client(void *socket_desc) {
     char request_buffer[BUFFER_SIZE];
     char file_path[BUFFER_SIZE];
     
+    // Garante que a variável de ambiente foi lida
+    if (base_dir == NULL) {
+        perror("ERRO CRITICO: WEB_ROOT nao definida para a thread");
+        enviaResposta(client_socket, "500 Internal Server Error", "text/html", "<h1>500 Internal Error</h1>", 26);
+        
+        // Libera e sai
+        free(socket_desc);
+        close(client_socket);
+        printf("[Thread %lu] Conexão encerrada (Erro config).\n", pthread_self());
+        return NULL;
+    }
+
     // Recebe a requisição do cliente
     int bytes_read = recv(client_socket, request_buffer, BUFFER_SIZE - 1, 0);
-    if (bytes_read > 0) {
-        request_buffer[bytes_read] = '\0';
-        char *saveptr; // Requisito de segurança para strtok_r
-        
-        // Parsing da requisição HTTP
-        char *method = strtok_r(request_buffer, " ", &saveptr);
-        char *path_requested = strtok_r(NULL, " ", &saveptr);
+    if (bytes_read <= 0) {
+        // Erro ou conexão fechada pelo cliente
+        free(socket_desc);
+        close(client_socket);
+        // printf("[Thread %lu] Conexão encerrada (bytes_read <= 0).\n", pthread_self()); // Log removido
+        return NULL;
+    }
+    
+    request_buffer[bytes_read] = '\0';
+    char *saveptr; // Requisito de segurança para strtok_r
+    
+    // Parsing da requisição HTTP
+    char *method = strtok_r(request_buffer, " ", &saveptr);
+    char *path_requested = strtok_r(NULL, " ", &saveptr);
 
-        if (method == NULL || path_requested == NULL || strcmp(method, "GET") != 0) {
-            enviaResposta(client_socket, "400 Bad Request", "text/html", "<h1>400 Bad Request</h1>", 25);
-        } else {
-            printf("[Thread %lu] Requisição GET: %s\n", pthread_self(), path_requested);
-            
-            // Construção do caminho absoluto
-            snprintf(file_path, BUFFER_SIZE, "%s%s", base_dir, path_requested);
-            
-            // Verifica se é um diretório e tenta servir index.html
-            struct stat file_stat;
-            
-            // Serve HTML se for o diretório base
-            if (file_path[strlen(file_path)-1] == '/') {
-                char index_path[BUFFER_SIZE + 20]; // Correção para o warning
-                snprintf(index_path, sizeof(index_path), "%sindex.html", file_path);
+    // Garante que a requisição é válida
+    if (method == NULL || path_requested == NULL || strcmp(method, "GET") != 0) {
+        enviaResposta(client_socket, "400 Bad Request", "text/html", "<h1>400 Bad Request</h1>", 25);
+        free(socket_desc);
+        close(client_socket);
+        return NULL;
+    } 
+    
+    // Bloqueia o ataque de Directory Traversal
+    if (strstr(path_requested, "..") != NULL) {
+        enviaResposta(client_socket, "403 Forbidden", "text/html", "<h1>403 Forbidden</h1>", 22);
+        free(socket_desc);
+        close(client_socket);
+        printf("[Thread %lu] Conexão encerrada.\n", pthread_self());
+        return NULL;
+}
+
+    // Se passou por todas as verificações, o processamento é seguro
+    printf("[Thread %lu] Requisição GET: %s\n", pthread_self(), path_requested);
+    
+    // Construção do caminho absoluto
+    snprintf(file_path, BUFFER_SIZE, "%s%s", base_dir, path_requested);
+    
+    // Verifica se é um diretório e tenta servir index.html
+    struct stat file_stat;
+    
+    // Serve HTML se for o diretório base
+    if (file_path[strlen(file_path)-1] == '/') {
+        char index_path[BUFFER_SIZE + 20]; 
+        snprintf(index_path, sizeof(index_path), "%sindex.html", file_path);
+        
+        if (stat(index_path, &file_stat) == 0 && S_ISREG(file_stat.st_mode)) {
+            strcpy(file_path, index_path);
+        }
+    }
+        // Verifica se o arquivo ou diretório existe
+    if (stat(file_path, &file_stat) == 0) {
+        if (S_ISREG(file_stat.st_mode)) {
+            FILE *file = fopen(file_path, "rb");
+            const char *content_type = getTipoArquivo(file_path);
+            // Serve o arquivo se puder abrir
+            if (file) {
+                enviaResposta(client_socket, "200 OK", content_type, NULL, file_stat.st_size);
                 
-                if (stat(index_path, &file_stat) == 0 && S_ISREG(file_stat.st_mode)) {
-                    strcpy(file_path, index_path);
+                size_t read_bytes;
+                while ((read_bytes = fread(request_buffer, 1, BUFFER_SIZE, file)) > 0) {
+                    send(client_socket, request_buffer, read_bytes, 0);
                 }
-            }
-                // Verifica se o arquivo ou diretório existe
-            if (stat(file_path, &file_stat) == 0) {
-                if (S_ISREG(file_stat.st_mode)) {
-                    FILE *file = fopen(file_path, "rb");
-                    // Serve o arquivo se puder abrir
-                    if (file) {
-                        enviaResposta(client_socket, "200 OK", "text/plain", NULL, file_stat.st_size);
-                        
-                        size_t read_bytes;
-                        while ((read_bytes = fread(request_buffer, 1, BUFFER_SIZE, file)) > 0) {
-                            send(client_socket, request_buffer, read_bytes, 0);
-                        }
-                        fclose(file);
-                    } else {
-                        enviaResposta(client_socket, "403 Forbidden", "text/html", "<h1>403 Forbidden</h1>", 22);
-                    }
-                // Gera lista se for diretório e não tiver index.html
-                } else if (S_ISDIR(file_stat.st_mode)) {
-                    size_t html_len;
-                    char *html = geraLista(file_path, &html_len);
-                    if (html) {
-                        enviaResposta(client_socket, "200 OK", "text/html", html, html_len);
-                        free(html);
-                    } else {
-                        enviaResposta(client_socket, "500 Internal Server Error", "text/html", "<h1>500 Internal Error</h1>", 26);
-                    }
-                }
+                fclose(file);
             } else {
-                enviaResposta(client_socket, "404 Not Found", "text/html", "<h1>404 Not Found</h1>", 20);
+                enviaResposta(client_socket, "403 Forbidden", "text/html", "<h1>403 Forbidden</h1>", 22);
+            }
+        // Gera lista se for diretório e não tiver index.html
+        } else if (S_ISDIR(file_stat.st_mode)) {
+            size_t html_len;
+            char *html = geraLista(file_path, &html_len);
+            if (html) {
+                enviaResposta(client_socket, "200 OK", "text/html", html, html_len);
+                free(html);
+            } else {
+                enviaResposta(client_socket, "500 Internal Server Error", "text/html", "<h1>500 Internal Error</h1>", 26);
             }
         }
+    } else {
+        enviaResposta(client_socket, "404 Not Found", "text/html", "<h1>404 Not Found</h1>", 20);
     }
 
     // Libera o socket específico da thread
@@ -165,7 +216,6 @@ void *handle_client(void *socket_desc) {
     printf("[Thread %lu] Conexão encerrada.\n", pthread_self());
     return NULL;
 }
-
 
 int main(int argc, char *argv[]) {
     // Verifica e armazena o diretório base
